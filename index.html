@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Auto-Cracker ZIP Web</title>
+    <title>Auto-Cracker ZIP Pro</title>
     <style>
-        body { font-family: 'Courier New', Courier, monospace; background: #0a0a0a; color: #00ffcc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        body { font-family: 'Courier New', Courier, monospace; background: #050505; color: #00ffcc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
         .container { background: #111; padding: 30px; border-radius: 10px; box-shadow: 0 0 20px rgba(0, 255, 204, 0.2); width: 100%; max-width: 500px; text-align: center; border: 1px solid #333; }
         h2 { margin-top: 0; text-transform: uppercase; letter-spacing: 2px; }
         .drop-zone { border: 2px dashed #00ffcc; padding: 40px 20px; border-radius: 8px; cursor: pointer; margin-bottom: 20px; transition: 0.3s; }
@@ -18,14 +18,20 @@
         .progress-bar { width: 100%; background: #333; height: 10px; border-radius: 5px; margin-bottom: 20px; overflow: hidden; display: none; }
         .progress-fill { height: 100%; background: #00ffcc; width: 0%; transition: width 0.1s; }
     </style>
+    <!-- Importamos zip.js como módulo -->
+    <script type="module">
+        import * as zip from "https://unpkg.com/@zip.js/zip.js/index.js";
+        // Hacemos zip global para usarlo en el script de abajo
+        window.zipjs = zip;
+    </script>
 </head>
 <body>
     <div class="container">
-        <h2>Auto-Cracker ZIP</h2>
+        <h2>Auto-Cracker ZIP Pro</h2>
         
         <label for="zipFile" class="drop-zone" id="dropZone">
             <div>Haz clic o arrastra el ZIP aquí</div>
-            <div style="font-size: 12px; margin-top: 10px; color: #666;">(Solo ZipCrypto)</div>
+            <div style="font-size: 12px; margin-top: 10px; color: #666;">(Soporta ZipCrypto y AES)</div>
         </label>
         <input type="file" id="zipFile" accept=".zip">
         
@@ -39,7 +45,7 @@
         <button id="downloadBtn" class="btn">Descargar ZIP sin contraseña</button>
     </div>
 
-    <!-- Cargamos JSZip para leer y crear archivos ZIP -->
+    <!-- JSZip solo lo usamos para re-empaquetar sin contraseña -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     
     <script>
@@ -50,8 +56,10 @@
         const progressBar = document.getElementById('progressBar');
         const progressFill = document.getElementById('progressFill');
         
-        let originalZipBlob = null;
+        let originalFile = null;
         let passwordEncontrada = null;
+        let targetEntry = null;
+        let zipReaderInstance = null;
 
         function log(msg, color = '#888') {
             logDiv.innerHTML += `<div style="color: ${color}">> ${msg}</div>`;
@@ -62,98 +70,97 @@
             const file = e.target.files[0];
             if (!file) return;
 
-            originalZipBlob = file;
+            originalFile = file;
             logDiv.innerHTML = "";
             resultDiv.innerText = "";
             downloadBtn.style.display = "none";
             progressBar.style.display = "block";
             progressFill.style.width = "0%";
 
-            log(`Archivo cargado: ${file.name} (${(file.size/1024).toFixed(2)} KB)`, '#00ffcc');
-            
-            try {
-                // 1. Cargar el ZIP y ver si está cifrado
-                const zip = await JSZip.loadAsync(file);
-                const files = Object.values(zip.files);
-                
-                // Verificar si el archivo requiere contraseña
-                let needsPassword = false;
-                try {
-                    await files[0].async("string");
-                } catch (err) {
-                    if (err.message.includes("encrypted") || err.message.includes("password")) {
-                        needsPassword = true;
-                    }
-                }
+            log(`Archivo cargado: ${file.name}`, '#00ffcc');
+            log("Iniciando ZipReader...");
 
-                if (!needsPassword) {
+            try {
+                // Usamos BlobReader de zip.js
+                const blobReader = new window.zipjs.BlobReader(file);
+                zipReaderInstance = new window.zipjs.ZipReader(blobReader);
+                
+                // Obtenemos las entradas (esto NO requiere contraseña)
+                const entries = await zipReaderInstance.getEntries();
+                
+                // Buscamos el primer archivo cifrado
+                targetEntry = entries.find(entry => entry.encrypted);
+                
+                if (!targetEntry) {
                     log("El ZIP no tiene contraseña.", '#ffcc00');
                     resultDiv.innerText = "Este ZIP no está protegido.";
                     progressBar.style.display = "none";
                     return;
                 }
 
-                log("ZIP cifrado detectado. Iniciando ataque...", '#ff4444');
+                log(`Archivo cifrado detectado: ${targetEntry.filename}`, '#ff4444');
+                log("Iniciando ataque (Diccionario + Fuerza Bruta)...");
                 
-                // 2. Iniciar ataque (Diccionario + Fuerza Bruta numérica)
-                await iniciarAtaque(zip, files[0].name);
+                await iniciarAtaque(targetEntry);
 
             } catch (error) {
-                log(`Error: ${error.message}`, '#ff4444');
+                log(`Error al leer ZIP: ${error.message}`, '#ff4444');
             }
         });
 
-        async function iniciarAtaque(zip, targetFile) {
+        async function iniciarAtaque(entry) {
             const diccionario = [
                 "123456", "password", "12345678", "qwerty", "123456789", "12345", 
                 "1234", "111111", "1234567", "dragon", "123123", "baseball", 
                 "abc123", "football", "monkey", "letmein", "shadow", "master", 
                 "666666", "qwertyuiop", "123321", "mustang", "1234567890", 
-                "michael", "654321", "superman", "admin", "root", "123", "12345678910"
+                "michael", "654321", "superman", "admin", "root", "123"
             ];
 
             let intentos = 0;
-            const totalIntentos = diccionario.length + 10000; // Diccionario + 0000 a 9999
+            const totalIntentos = diccionario.length + 10000; 
 
-            // Fase 1: Diccionario
-            log("Fase 1: Probando diccionario de contraseñas comunes...");
+            // --- FASE 1: Diccionario ---
+            log("Fase 1: Probando diccionario...");
             for (let pass of diccionario) {
                 intentos++;
                 progressFill.style.width = `${(intentos / totalIntentos) * 100}%`;
                 
-                if (await probarPassword(zip, targetFile, pass)) {
+                if (await probarPassword(entry, pass)) {
                     return finalizarExito(pass);
                 }
             }
 
-            // Fase 2: Fuerza Bruta Numérica (0000 - 9999)
+            // --- FASE 2: Fuerza Bruta Numérica ---
             log("Fase 2: Fuerza bruta numérica (0000 - 9999)...");
             for (let i = 0; i <= 9999; i++) {
                 intentos++;
-                if (i % 100 === 0) { // Actualizar UI cada 100 intentos
+                if (i % 50 === 0) { 
                     progressFill.style.width = `${(intentos / totalIntentos) * 100}%`;
-                    await new Promise(r => setTimeout(r, 0)); // Liberar UI
+                    await new Promise(r => setTimeout(r, 0)); // Evitar que se congele
                 }
 
-                const pass = i.toString().padStart(4, '0'); // 0001, 0002...
-                if (await probarPassword(zip, targetFile, pass)) {
+                const pass = i.toString().padStart(4, '0'); 
+                if (await probarPassword(entry, pass)) {
                     return finalizarExito(pass);
                 }
             }
 
-            // Si llegamos aquí, no se encontró
-            log("Ataque fallido. La contraseña es muy compleja.", '#ff4444');
+            log("Ataque fallido. Contraseña muy compleja.", '#ff4444');
             resultDiv.innerText = "No se pudo encontrar la contraseña.";
             progressBar.style.display = "none";
         }
 
-        async function probarPassword(zip, targetFile, password) {
+        async function probarPassword(entry, password) {
             try {
-                // Intentar descomprimir un archivo usando la contraseña
-                await zip.file(targetFile).async("string", { password: password });
-                return true; // Si no lanza error, la contraseña es correcta
+                // zip.js intenta extraer el archivo con la contraseña. 
+                // checkCrc32 asegura que el archivo no esté corrupto al descifrar.
+                const blobWriter = new window.zipjs.BlobWriter();
+                await entry.getData(blobWriter, { password: password, checkCrc32: true });
+                return true; 
             } catch (err) {
-                return false; // Contraseña incorrecta
+                // Ignoramos el error, la contraseña es incorrecta
+                return false; 
             }
         }
 
@@ -165,36 +172,33 @@
             downloadBtn.style.display = "block";
         }
 
-        // 3. Crear un nuevo ZIP sin contraseña y descargarlo
+        // --- RE-EMPAQUETAR Y DESCARGAR ---
         downloadBtn.addEventListener('click', async () => {
-            if (!originalZipBlob || !passwordEncontrada) return;
+            if (!originalFile || !passwordEncontrada) return;
             
             downloadBtn.innerText = "Generando nuevo ZIP...";
             downloadBtn.disabled = true;
 
             try {
-                // Cargar el ZIP original con la contraseña encontrada
-                const zip = await JSZip.loadAsync(originalZipBlob, { password: passwordEncontrada });
+                // 1. Extraemos todos los datos usando zip.js con la clave encontrada
+                const entries = await zipReaderInstance.getEntries();
                 const nuevoZip = new JSZip();
 
-                // Copiar todos los archivos al nuevo ZIP
-                const promises = [];
-                zip.forEach((relativePath, file) => {
-                    if (!file.dir) {
-                        promises.push(
-                            file.async("uint8array").then((data) => {
-                                nuevoZip.file(relativePath, data);
-                            })
-                        );
+                for (let entry of entries) {
+                    if (!entry.directory) {
+                        const blobWriter = new window.zipjs.BlobWriter();
+                        // Extraemos los datos descifrados
+                        const blob = await entry.getData(blobWriter, { password: passwordEncontrada });
+                        // Convertimos a Uint8Array para JSZip
+                        const arrayBuffer = await blob.arrayBuffer();
+                        nuevoZip.file(entry.filename, arrayBuffer);
                     }
-                });
+                }
 
-                await Promise.all(promises);
-
-                // Generar el nuevo ZIP (sin contraseña)
+                // 2. Generar el nuevo ZIP sin contraseña
                 const content = await nuevoZip.generateAsync({ type: "blob" });
                 
-                // Descargar automáticamente
+                // 3. Descargar automáticamente
                 const url = URL.createObjectURL(content);
                 const a = document.createElement('a');
                 a.href = url;
@@ -205,6 +209,7 @@
 
                 log("ZIP descifrado y descargado con éxito.", '#00ffcc');
                 downloadBtn.innerText = "¡Descargado!";
+                await zipReaderInstance.close();
             } catch (error) {
                 log(`Error al generar ZIP: ${error.message}`, '#ff4444');
                 downloadBtn.innerText = "Error, reintentar";
