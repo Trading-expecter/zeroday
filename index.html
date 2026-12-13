@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Auto-Cracker ZIP Web</title>
+    <style>
+        body { font-family: 'Courier New', Courier, monospace; background: #0a0a0a; color: #00ffcc; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+        .container { background: #111; padding: 30px; border-radius: 10px; box-shadow: 0 0 20px rgba(0, 255, 204, 0.2); width: 100%; max-width: 500px; text-align: center; border: 1px solid #333; }
+        h2 { margin-top: 0; text-transform: uppercase; letter-spacing: 2px; }
+        .drop-zone { border: 2px dashed #00ffcc; padding: 40px 20px; border-radius: 8px; cursor: pointer; margin-bottom: 20px; transition: 0.3s; }
+        .drop-zone:hover { background: rgba(0, 255, 204, 0.1); }
+        input[type="file"] { display: none; }
+        .log { height: 150px; overflow-y: auto; background: #000; padding: 10px; border: 1px solid #333; text-align: left; font-size: 12px; margin-bottom: 20px; color: #888; }
+        .success { color: #00ffcc; font-size: 18px; font-weight: bold; margin: 15px 0; }
+        .btn { background: #00ffcc; color: #000; border: none; padding: 12px 20px; font-weight: bold; cursor: pointer; border-radius: 4px; width: 100%; font-size: 16px; display: none; }
+        .btn:hover { background: #00ccaa; }
+        .progress-bar { width: 100%; background: #333; height: 10px; border-radius: 5px; margin-bottom: 20px; overflow: hidden; display: none; }
+        .progress-fill { height: 100%; background: #00ffcc; width: 0%; transition: width 0.1s; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Auto-Cracker ZIP</h2>
+        
+        <label for="zipFile" class="drop-zone" id="dropZone">
+            <div>Haz clic o arrastra el ZIP aquí</div>
+            <div style="font-size: 12px; margin-top: 10px; color: #666;">(Solo ZipCrypto)</div>
+        </label>
+        <input type="file" id="zipFile" accept=".zip">
+        
+        <div class="progress-bar" id="progressBar">
+            <div class="progress-fill" id="progressFill"></div>
+        </div>
+
+        <div class="log" id="log">Esperando archivo...</div>
+        
+        <div id="resultDiv" class="success"></div>
+        <button id="downloadBtn" class="btn">Descargar ZIP sin contraseña</button>
+    </div>
+
+    <!-- Cargamos JSZip para leer y crear archivos ZIP -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    
+    <script>
+        const zipInput = document.getElementById('zipFile');
+        const logDiv = document.getElementById('log');
+        const resultDiv = document.getElementById('resultDiv');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const progressBar = document.getElementById('progressBar');
+        const progressFill = document.getElementById('progressFill');
+        
+        let originalZipBlob = null;
+        let passwordEncontrada = null;
+
+        function log(msg, color = '#888') {
+            logDiv.innerHTML += `<div style="color: ${color}">> ${msg}</div>`;
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        zipInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            originalZipBlob = file;
+            logDiv.innerHTML = "";
+            resultDiv.innerText = "";
+            downloadBtn.style.display = "none";
+            progressBar.style.display = "block";
+            progressFill.style.width = "0%";
+
+            log(`Archivo cargado: ${file.name} (${(file.size/1024).toFixed(2)} KB)`, '#00ffcc');
+            
+            try {
+                // 1. Cargar el ZIP y ver si está cifrado
+                const zip = await JSZip.loadAsync(file);
+                const files = Object.values(zip.files);
+                
+                // Verificar si el archivo requiere contraseña
+                let needsPassword = false;
+                try {
+                    await files[0].async("string");
+                } catch (err) {
+                    if (err.message.includes("encrypted") || err.message.includes("password")) {
+                        needsPassword = true;
+                    }
+                }
+
+                if (!needsPassword) {
+                    log("El ZIP no tiene contraseña.", '#ffcc00');
+                    resultDiv.innerText = "Este ZIP no está protegido.";
+                    progressBar.style.display = "none";
+                    return;
+                }
+
+                log("ZIP cifrado detectado. Iniciando ataque...", '#ff4444');
+                
+                // 2. Iniciar ataque (Diccionario + Fuerza Bruta numérica)
+                await iniciarAtaque(zip, files[0].name);
+
+            } catch (error) {
+                log(`Error: ${error.message}`, '#ff4444');
+            }
+        });
+
+        async function iniciarAtaque(zip, targetFile) {
+            const diccionario = [
+                "123456", "password", "12345678", "qwerty", "123456789", "12345", 
+                "1234", "111111", "1234567", "dragon", "123123", "baseball", 
+                "abc123", "football", "monkey", "letmein", "shadow", "master", 
+                "666666", "qwertyuiop", "123321", "mustang", "1234567890", 
+                "michael", "654321", "superman", "admin", "root", "123", "12345678910"
+            ];
+
+            let intentos = 0;
+            const totalIntentos = diccionario.length + 10000; // Diccionario + 0000 a 9999
+
+            // Fase 1: Diccionario
+            log("Fase 1: Probando diccionario de contraseñas comunes...");
+            for (let pass of diccionario) {
+                intentos++;
+                progressFill.style.width = `${(intentos / totalIntentos) * 100}%`;
+                
+                if (await probarPassword(zip, targetFile, pass)) {
+                    return finalizarExito(pass);
+                }
+            }
+
+            // Fase 2: Fuerza Bruta Numérica (0000 - 9999)
+            log("Fase 2: Fuerza bruta numérica (0000 - 9999)...");
+            for (let i = 0; i <= 9999; i++) {
+                intentos++;
+                if (i % 100 === 0) { // Actualizar UI cada 100 intentos
+                    progressFill.style.width = `${(intentos / totalIntentos) * 100}%`;
+                    await new Promise(r => setTimeout(r, 0)); // Liberar UI
+                }
+
+                const pass = i.toString().padStart(4, '0'); // 0001, 0002...
+                if (await probarPassword(zip, targetFile, pass)) {
+                    return finalizarExito(pass);
+                }
+            }
+
+            // Si llegamos aquí, no se encontró
+            log("Ataque fallido. La contraseña es muy compleja.", '#ff4444');
+            resultDiv.innerText = "No se pudo encontrar la contraseña.";
+            progressBar.style.display = "none";
+        }
+
+        async function probarPassword(zip, targetFile, password) {
+            try {
+                // Intentar descomprimir un archivo usando la contraseña
+                await zip.file(targetFile).async("string", { password: password });
+                return true; // Si no lanza error, la contraseña es correcta
+            } catch (err) {
+                return false; // Contraseña incorrecta
+            }
+        }
+
+        function finalizarExito(password) {
+            passwordEncontrada = password;
+            progressFill.style.width = "100%";
+            log(`¡CONTRASEÑA ENCONTRADA!: ${password}`, '#00ffcc');
+            resultDiv.innerHTML = `Contraseña: <span style="background:#00ffcc; color:#000; padding:2px 8px; border-radius:4px;">${password}</span>`;
+            downloadBtn.style.display = "block";
+        }
+
+        // 3. Crear un nuevo ZIP sin contraseña y descargarlo
+        downloadBtn.addEventListener('click', async () => {
+            if (!originalZipBlob || !passwordEncontrada) return;
+            
+            downloadBtn.innerText = "Generando nuevo ZIP...";
+            downloadBtn.disabled = true;
+
+            try {
+                // Cargar el ZIP original con la contraseña encontrada
+                const zip = await JSZip.loadAsync(originalZipBlob, { password: passwordEncontrada });
+                const nuevoZip = new JSZip();
+
+                // Copiar todos los archivos al nuevo ZIP
+                const promises = [];
+                zip.forEach((relativePath, file) => {
+                    if (!file.dir) {
+                        promises.push(
+                            file.async("uint8array").then((data) => {
+                                nuevoZip.file(relativePath, data);
+                            })
+                        );
+                    }
+                });
+
+                await Promise.all(promises);
+
+                // Generar el nuevo ZIP (sin contraseña)
+                const content = await nuevoZip.generateAsync({ type: "blob" });
+                
+                // Descargar automáticamente
+                const url = URL.createObjectURL(content);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = "ZIP_Descifrado.zip";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+
+                log("ZIP descifrado y descargado con éxito.", '#00ffcc');
+                downloadBtn.innerText = "¡Descargado!";
+            } catch (error) {
+                log(`Error al generar ZIP: ${error.message}`, '#ff4444');
+                downloadBtn.innerText = "Error, reintentar";
+                downloadBtn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>
